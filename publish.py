@@ -79,6 +79,10 @@ QUEUES = {
     # попадают только те, на которые Артем нажал «Беру» и «Поставить в очередь». Один пост в день, свой запуск
     # по расписанию в 06:00 UTC (daily.yml), поэтому с остальными очередями в один час не сталкивается.
     'lichnoe': {'dir': 'queue-lichnoe', 'state': 'state/published-lichnoe.json', 'days': 1},
+    # Карусели Moodslate (решение Артема 06.12.2026: самый приоритетный проект, в Threads каждый день). Свой запуск
+    # в 14:00 UTC (daily.yml), вне второго слота. Партию собирает treatment-studio/docs/brand/social/threads/tools/batch.py,
+    # в очередь она попадает только после «отправляй» Артема на партию.
+    'moodslate': {'dir': 'queue-moodslate', 'state': 'state/published-moodslate.json', 'days': 1},
 }
 AVOID_DAYS = 0.5
 # Второй слот (решение Артема 15.11.2026: «оставить, но адаптировать под новую выкладку»): главный пост дня личный
@@ -158,7 +162,8 @@ def due(done):
 
 def second_slot_taken():
     """Вышел ли за последние часы пост не из личной очереди (EastRide, атлас, slowframes, мысли)."""
-    personal = {v.get('permalink') for v in load(HERE/QUEUES['lichnoe']['state']).values()}
+    # Свои слоты у личных постов и у Moodslate (14:00 UTC): второй слот их не считает
+    personal = {v.get('permalink') for q in ('lichnoe', 'moodslate') for v in load(HERE/QUEUES[q]['state']).values()}
     recent = call('/me/threads', {'fields': 'timestamp,permalink,media_type', 'limit': 10}).get('data', [])
     for p in recent:
         if p.get('media_type') == 'REPOST_FACADE' or p.get('permalink') in personal: continue

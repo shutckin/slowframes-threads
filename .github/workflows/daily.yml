@@ -14,6 +14,8 @@ on:
     - cron: '0 11 * * *'
     # Личные посты (очередь lichnoe, с 15.11.2026): 06:00 UTC = 09:00 по Москве, 13:00 во Вьетнаме
     - cron: '0 6 * * *'
+    # Карусели Moodslate (с 06.12.2026): каждый день в 14:00 UTC = 17:00 по Москве, 21:00 во Вьетнаме
+    - cron: '0 14 * * *'
   # Пост из мысли: бот (робот «мысль → ролик») после «да» Артема кладёт папку в queue-mysli и пушит,
   # публикация идёт сразу. По расписанию эта очередь не выходит.
   push:
@@ -24,7 +26,7 @@ on:
       queue:
         description: 'Какая очередь'
         type: choice
-        options: [slowframes, atlas, mysli, lichnoe]
+        options: [slowframes, atlas, mysli, lichnoe, moodslate]
         default: slowframes
       dry:
         description: 'Холостой прогон: показать, что ушло бы, ничего не отправлять'
@@ -88,6 +90,17 @@ jobs:
         if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 6 * * *') || inputs.queue == 'lichnoe')
         run: |
           args="--queue lichnoe"
+          [ -n "$POST_ID" ] && args="$args --id $POST_ID"
+          [ "$FORCE" = "true" ] && args="$args --force"
+          if [ "$EVENT" = "schedule" ] || [ "$DRY" = "false" ]; then
+            python3 publish.py $args
+          else
+            python3 publish.py --dry $args
+          fi
+      - name: Publish moodslate
+        if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 14 * * *') || inputs.queue == 'moodslate')
+        run: |
+          args="--queue moodslate"
           [ -n "$POST_ID" ] && args="$args --id $POST_ID"
           [ "$FORCE" = "true" ] && args="$args --force"
           if [ "$EVENT" = "schedule" ] || [ "$DRY" = "false" ]; then
