@@ -79,11 +79,14 @@ QUEUES = {
     # попадают только те, на которые Артем нажал «Беру» и «Поставить в очередь». Один пост в день, свой запуск
     # по расписанию в 06:00 UTC (daily.yml), поэтому с остальными очередями в один час не сталкивается.
     'lichnoe': {'dir': 'queue-lichnoe', 'state': 'state/published-lichnoe.json', 'days': 1},
-    # Карусели Moodslate (решение Артема 06.12.2026: самый приоритетный проект, в Threads каждый день). Свой запуск
-    # в 14:00 UTC (daily.yml), вне второго слота. Партию собирает treatment-studio/docs/brand/social/threads/tools/batch.py,
-    # в очередь она попадает только после «отправляй» Артема на партию.
-    'moodslate': {'dir': 'queue-moodslate', 'state': 'state/published-moodslate.json', 'days': 1},
+    # Карусели Moodslate (решение Артема 06.12.2026: самый приоритетный проект). Свой запуск в 14:00 UTC (daily.yml),
+    # вне второго слота. С 07.12.2026 (решение Артема: растянуть партию примерно на два месяца) только пн, ср и пт:
+    # weekdays — дни недели по UTC, 0 = понедельник. Cron остаётся ежедневным (по нему же идёт Instagram), день
+    # проверяет due(). Партию собирает treatment-studio/docs/brand/social/threads/tools/batch.py, в очередь она
+    # попадает только после «отправляй» Артема на партию.
+    'moodslate': {'dir': 'queue-moodslate', 'state': 'state/published-moodslate.json', 'days': 1, 'weekdays': (0, 2, 4)},
 }
+DAY_NAMES = ('пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс')
 AVOID_DAYS = 0.5
 # Второй слот (решение Артема 15.11.2026: «оставить, но адаптировать под новую выкладку»): главный пост дня личный
 # (очередь lichnoe, 06:00 UTC), а slowframes, атлас и посты EastRide делят второй слот, не больше одного в сутки.
@@ -148,6 +151,10 @@ def days_since_last(done):
 
 def due(done):
     """Пора ли публиковать: срок подошёл и соседняя очередь не выходила сегодня."""
+    days = CFG.get('weekdays')
+    today = time.gmtime().tm_wday
+    if days is not None and today not in days:
+        return False, f'сегодня {DAY_NAMES[today]}, очередь выходит только: {", ".join(DAY_NAMES[d] for d in days)}'
     gap = days_since_last(done)
     if gap is not None and gap < MIN_DAYS - SLACK_DAYS:
         return False, f'рано: с прошлой публикации {gap:.1f} дн., интервал {MIN_DAYS:g} дн.'
@@ -203,7 +210,53 @@ def check_video(folder, name):
     if f.suffix.lower() not in VIDEO_TYPES: raise SystemExit(f'{name}: видео только MP4 или MOV')
     if f.stat().st_size > MAX_VIDEO_BYTES: raise SystemExit(f'{name}: {f.stat().st_size // 2**20} МБ, держим до 90 МБ')
 
-def media_kind(images, video=''):
+def check_media(folder, media):
+    """Смешанная карусель (с 07.12.2026, полные разборы кейсов Moodslate): поле media — кадры и видео по порядку.
+    У каждого видео NN.mp4 рядом лежит обложка NN-poster.jpg: если Threads не примет ролик, в карусель уйдёт она."""
+    if not isinstance(media, list) or not all(isinstance(n, str) and n for n in media):
+        raise SystemExit('поле media: нужен список имён файлов, например ["01.mp4", "02.jpg"]')
+    if not 2 <= len(media) <= MAX_CAROUSEL: raise SystemExit(f'в media {len(media)} файлов, в карусели Threads от 2 до {MAX_CAROUSEL}')
+    for name in media:
+        if is_video(name):
+            check_video(folder, name)
+            check_images(folder, [poster_of(name)])
+        else:
+            check_images(folder, [name])
+
+def poster_of(name):
+    return name.rsplit('.', 1)[0] + '-poster.jpg'
+
+def is_video(name):
+    return name.lower().endswith(VIDEO_TYPES)
+
+def carousel_children(me, folder_url, names):
+    """Элементы смешанной карусели. Видео Threads готовит дольше, поэтому сначала создаём все элементы, потом ждём
+    каждый. Видео, которое Threads не принял, заменяется его обложкой: пост выходит, а не застревает в очереди."""
+    def item(name):
+        params = ({'media_type': 'VIDEO', 'video_url': f'{folder_url}/{name}'} if is_video(name)
+                  else {'media_type': 'IMAGE', 'image_url': f'{folder_url}/{name}'})
+        return call(f'/{me}/threads', {**params, 'is_carousel_item': 'true'}, 'POST')['id']
+    def poster(name, why):
+        print(f'видео {name} Threads не принял ({why}), вместо него обложка {poster_of(name)}')
+        c = item(poster_of(name)); wait_ready(c); return c
+    made = []
+    for name in names:
+        try: made.append((name, item(name), ''))
+        except SystemExit as e:
+            if not is_video(name): raise
+            made.append((name, None, str(e)))
+    children = []
+    for name, cid, err in made:
+        if cid is None: children.append(poster(name, err)); continue
+        try:
+            wait_ready(cid, video=is_video(name)); children.append(cid)
+        except SystemExit as e:
+            if not is_video(name): raise
+            children.append(poster(name, e))
+    return children
+
+def media_kind(images, video='', media=()):
+    if media: return 'CAROUSEL'
     if video: return 'VIDEO'
     return 'CAROUSEL' if len(images) > 1 else 'IMAGE' if images else 'TEXT'
 
@@ -238,20 +291,26 @@ def main():
     images = post.get('images') or []
     check_images(folder, images)
     video = str(post.get('video') or '')
+    media = post.get('media') or []
+    if media:
+        if images or video: raise SystemExit(f'пост {pid}: media заменяет images и video, вместе их не ставят')
+        check_media(folder, media)
     if video:
-        if images: raise SystemExit(f'пост {pid}: видео и картинки вместе публикатор пока не умеет')
+        if images: raise SystemExit(f'пост {pid}: видео и картинки вместе ставятся полем media')
         check_video(folder, video)
-    urls = [f'{RAW}/{QDIR_NAME}/{pid}/{name}' for name in (images or ([video] if video else []))]
+    folder_url = f'{RAW}/{QDIR_NAME}/{pid}'
+    urls = [f'{folder_url}/{name}' for name in (media or images or ([video] if video else []))]
     # Подпись: у атласа "text", у slowframes "hook"
     body = post.get('text') or post.get('hook') or ''
     if not body.strip(): raise SystemExit(f'пост {pid}: пустой текст (нужно поле text или hook)')
-    kind = media_kind(images, video)
+    kind = media_kind(images, video, media)
     # Метка темы поста (как «Вайб Кодинг» у тем в Threads): необязательное поле topic, 1-50 знаков без точек и &
     topic = str(post.get('topic') or '').strip()
     if topic and (len(topic) > 50 or any(ch in topic for ch in '.&')):
         raise SystemExit(f'пост {pid}: метка темы «{topic}» не подходит Threads (до 50 знаков, без точек и &)')
     extra = {'topic_tag': topic} if topic else {}
-    print(f'{QUEUE} / пост {pid}: {kind}, картинок {len(urls)}' + (f', тема «{topic}»' if topic else '') +
+    nvid = sum(map(is_video, media))
+    print(f'{QUEUE} / пост {pid}: {kind}, ' + (f'файлов {len(urls)}, из них видео {nvid}' if media else f'картинок {len(urls)}') + (f', тема «{topic}»' if topic else '') +
           f'\n{body}\n---\n{post.get("reply", "")}')
     if DRY:
         for u in urls: print(' ', u)
@@ -259,7 +318,10 @@ def main():
         return
     if not TOKEN: raise SystemExit('THREADS_RU_ACCESS_TOKEN не задан')
     me = call('/me', {'fields': 'id'})['id']
-    if kind == 'CAROUSEL':
+    if media:
+        children = carousel_children(me, folder_url, media)
+        pub = publish_container(me, {'media_type': 'CAROUSEL', 'children': ','.join(children), 'text': body, **extra})
+    elif kind == 'CAROUSEL':
         children = []
         for u in urls:
             c = call(f'/{me}/threads', {'media_type': 'IMAGE', 'image_url': u, 'is_carousel_item': 'true'}, 'POST')['id']
