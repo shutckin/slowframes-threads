@@ -1,0 +1,166 @@
+"""Карусели в Instagram @shoot.kin (с 07.12.2026): кейсы реальных проектов Артема в упаковке Moodslate.
+
+Очередь queue-ig/<номер>-<id>/post.json:
+  {"caption": "...", "from": "queue-moodslate/002-cinque", "images": ["01.jpg", ...]}
+Картинки лежат в папке другой очереди (поле from) и уходят в Instagram по raw-ссылкам этого репозитория.
+
+Ключ: секрет IG_ACCESS_TOKEN (Instagram API с входом через Instagram, права instagram_business_basic и
+instagram_business_content_publish). Живёт 60 дней; publish_ig.py --refresh продлевает его (печатает новый, кладёт
+его в секрет Артем). Без ключа робот пишет «нет ключа» и выходит без ошибки.
+
+Instagram пост через API не удаляет, поэтому повтор опасен. Порядок: контейнер карусели создан → его id
+записан в state как pending → публикация → state done. Если прошлый запуск оборвался на pending, робот сперва
+смотрит статус контейнера: PUBLISHED значит пост уже вышел, второй раз не публикуем.
+
+  python3 publish_ig.py --dry                 # что ушло бы следующим
+  python3 publish_ig.py --dry --id 001-cinque  # конкретный пост
+  python3 publish_ig.py                        # публикация (в GitHub Actions)
+  python3 publish_ig.py --whoami               # чей ключ: должен быть @shoot.kin
+"""
+import calendar, json, os, sys, time, pathlib, urllib.request, urllib.parse, urllib.error
+
+VERSION = os.environ.get('IG_API_VERSION', 'v23.0')
+BASE = f'https://graph.instagram.com/{VERSION}'
+HERE = pathlib.Path(__file__).parent
+RAW = os.environ.get('RAW_BASE', 'https://raw.githubusercontent.com/shutckin/slowframes-threads/main')
+TOKEN = os.environ.get('IG_ACCESS_TOKEN', '')
+DRY = '--dry' in sys.argv
+FORCE = '--force' in sys.argv or '--id' in sys.argv
+QDIR = HERE/'queue-ig'
+STATE = HERE/'state/published-ig.json'
+DAYS = float(os.environ.get('IG_INTERVAL_DAYS') or 3)   # раз в три дня; меняется здесь
+SLACK_DAYS = 0.25
+MAX_CAPTION = 2200      # лимит подписи Instagram
+MAX_TAGS = 30           # лимит хэштегов
+MAX_CAROUSEL = 10       # в карусели Instagram от 2 до 10 кадров
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+ACCOUNT = os.environ.get('IG_ACCOUNT', 'shoot.kin')   # ключ от чужого аккаунта (например, eastridecc) не публикует
+
+def arg(name, default=None):
+    return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
+
+def call(path, params, method='GET', base=BASE):
+    params = {**params, 'access_token': TOKEN}
+    data = urllib.parse.urlencode(params).encode()
+    url = f'{base}{path}'
+    req = urllib.request.Request(f'{url}?{data.decode()}' if method == 'GET' else url,
+                                 data=None if method == 'GET' else data, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r: j = json.load(r)
+    except urllib.error.HTTPError as e:
+        raise SystemExit(f'instagram {path}: {e.code} {e.read().decode()[:300]}')
+    if 'error' in j: raise SystemExit(f"instagram {path}: {j['error'].get('message')}")
+    return j
+
+def load():
+    return json.loads(STATE.read_text()) if STATE.exists() else {}
+
+def save(done):
+    STATE.parent.mkdir(exist_ok=True)
+    STATE.write_text(json.dumps(done, ensure_ascii=False, indent=1))
+
+def stamp():
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+
+def days_since_last(done):
+    times = [v['at'] for v in done.values() if v.get('at') and v.get('status') == 'done']
+    if not times: return None
+    return (time.time() - calendar.timegm(time.strptime(max(times), '%Y-%m-%dT%H:%M:%SZ'))) / 86400
+
+def pick(done):
+    if '--id' in sys.argv: return arg('--id')
+    names = sorted(p.name for p in (QDIR.iterdir() if QDIR.exists() else []) if (p/'post.json').exists())
+    return next((d for d in names if done.get(d, {}).get('status') != 'done'), None)
+
+def check(pid, post):
+    """Подпись и картинки подходят Instagram; картинки лежат внутри репозитория."""
+    caption = post.get('caption') or ''
+    if not caption.strip(): raise SystemExit(f'{pid}: пустая подпись (поле caption)')
+    if len(caption) > MAX_CAPTION: raise SystemExit(f'{pid}: подпись {len(caption)} знаков, лимит {MAX_CAPTION}')
+    tags = sum(1 for w in caption.split() if w.startswith('#'))
+    if tags > MAX_TAGS: raise SystemExit(f'{pid}: хэштегов {tags}, лимит {MAX_TAGS}')
+    src = str(post.get('from') or '')
+    folder = (HERE/src).resolve()
+    if not src or HERE.resolve() not in folder.parents: raise SystemExit(f'{pid}: поле from должно вести в папку репозитория')
+    images = post.get('images') or []
+    if not 2 <= len(images) <= MAX_CAROUSEL: raise SystemExit(f'{pid}: в карусели Instagram 2-10 кадров, а их {len(images)}')
+    for name in images:
+        f = folder/name
+        if '/' in name or not f.is_file(): raise SystemExit(f'{pid}: нет картинки {src}/{name}')
+        if f.suffix.lower() not in ('.jpg', '.jpeg'): raise SystemExit(f'{pid}: {name}: Instagram берёт только JPEG')
+        if f.stat().st_size > MAX_IMAGE_BYTES: raise SystemExit(f'{pid}: {name} больше 8 МБ')
+    return caption, [f'{RAW}/{src}/{n}' for n in images]
+
+def wait_ready(cid):
+    """Instagram готовит контейнер асинхронно: ждём FINISHED."""
+    for delay in (3, 5, 10, 20, 30, 30, 30):
+        time.sleep(delay)
+        code = call(f'/{cid}', {'fields': 'status_code'}).get('status_code')
+        if code == 'FINISHED': return
+        if code in ('ERROR', 'EXPIRED'): raise SystemExit(f'контейнер {cid}: {code}')
+    raise SystemExit(f'контейнер {cid} не готов за 128 секунд')
+
+def finish_pending(pid, rec, done):
+    """Прошлый запуск оборвался после создания контейнера: решаем по его статусу, не публикуя вслепую."""
+    code = call(f"/{rec['container']}", {'fields': 'status_code'}).get('status_code')
+    if code == 'PUBLISHED':
+        done[pid] = {**rec, 'status': 'done', 'at': rec.get('at') or stamp(), 'note': 'вышел в прошлый запуск'}
+        save(done); print(f'{pid}: уже опубликован в прошлый запуск, повтор не нужен'); return True
+    if code == 'FINISHED':
+        return publish(pid, rec['container'], done)
+    print(f"{pid}: старый контейнер {rec['container']} в статусе {code}, собираю заново")
+    return False
+
+def publish(pid, cid, done):
+    media = call('/me/media_publish', {'creation_id': cid}, 'POST')['id']
+    link = call(f'/{media}', {'fields': 'permalink'}).get('permalink', '')
+    done[pid] = {'status': 'done', 'container': cid, 'media': media, 'permalink': link, 'at': stamp()}
+    save(done); print('опубликовано:', link)
+    return True
+
+def refresh():
+    """Продлить ключ ещё на 60 дней (раньше чем через сутки после выдачи Instagram не продлевает)."""
+    j = call('/refresh_access_token', {'grant_type': 'ig_refresh_token'}, base='https://graph.instagram.com')
+    print(f"новый ключ на {int(j.get('expires_in', 0)) // 86400} дн. Положить в секрет IG_ACCESS_TOKEN:\n{j['access_token']}")
+
+def whoami():
+    """Проверка ключа: чей аккаунт и какого он типа (нужен профессиональный)."""
+    j = call('/me', {'fields': 'username,account_type,media_count'})
+    print(f"ключ от @{j.get('username')}, тип {j.get('account_type')}, постов {j.get('media_count')}")
+
+def main():
+    if '--refresh' in sys.argv: return refresh()
+    if '--whoami' in sys.argv: return whoami()
+    done = load()
+    if (QDIR/'PAUSED').exists() and '--id' not in sys.argv: print('очередь instagram на паузе'); return
+    pid = pick(done)
+    if not pid: print('очередь instagram пуста'); return
+    gap = days_since_last(done)
+    if gap is not None and gap < DAYS - SLACK_DAYS and not FORCE:
+        print(f'instagram: рано, с прошлой публикации {gap:.1f} дн., интервал {DAYS:g}; следующий {pid}'); return
+    post = json.loads((QDIR/pid/'post.json').read_text())
+    caption, urls = check(pid, post)
+    print(f'instagram / {pid}: карусель из {len(urls)}\n{caption}\n---')
+    if DRY:
+        for u in urls: print(' ', u)
+        print(f'знаков {len(caption)} из {MAX_CAPTION}')
+        if TOKEN: whoami()   # холостой прогон с ключом заодно показывает, чей он
+        return
+    if not TOKEN: print('instagram: нет ключа IG_ACCESS_TOKEN, пропускаю'); return
+    who = call('/me', {'fields': 'username'}).get('username')
+    if who != ACCOUNT: raise SystemExit(f'instagram: ключ от @{who}, а публикуем только в @{ACCOUNT}')
+    rec = done.get(pid, {})
+    if rec.get('status') == 'pending' and finish_pending(pid, rec, done): return
+    children = []
+    for u in urls:
+        c = call('/me/media', {'image_url': u, 'is_carousel_item': 'true'}, 'POST')['id']
+        wait_ready(c); children.append(c)
+    cid = call('/me/media', {'media_type': 'CAROUSEL', 'children': ','.join(children), 'caption': caption}, 'POST')['id']
+    wait_ready(cid)
+    # Отметка до публикации: если ответ на публикацию потеряется, следующий запуск не выложит пост второй раз
+    done[pid] = {'status': 'pending', 'container': cid, 'at': stamp()}
+    save(done)
+    publish(pid, cid, done)
+
+if __name__ == '__main__':
+    main()

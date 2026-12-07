@@ -62,3 +62,16 @@
   уйдёт она, и пост всё равно выйдет. В копиях для очереди к видео добавлена тихая дорожка и индекс в начале файла.
   Короткие версии этих шести кейсов лежат в `archive-moodslate-short/` (робот её не читает, оттуда берёт кадры Instagram).
 - Пауза: пустой файл `queue-moodslate/PAUSED`. Что вышло: `state/published-moodslate.json`.
+
+## Instagram @shoot.kin (очередь queue-ig, с 07.12.2026)
+
+- Решение Артема 07.12.2026: кейсы реальных проектов (карусели Moodslate) выходят ещё и в Instagram @shoot.kin.
+- Публикует `publish_ig.py` (код Threads не трогает), шаг «Publish instagram» в `daily.yml`, в 14:00 UTC, раз в три дня.
+- `queue-ig/<номер>-<id>/post.json` — `{"caption": "...", "from": "queue-moodslate/002-cinque", "images": ["01.jpg", ...]}`:
+  картинки берутся из папки другой очереди по raw-ссылкам. В карусели 2-10 кадров, только JPEG.
+- Ключ: секрет `IG_ACCESS_TOKEN` (Instagram API с входом через Instagram, аккаунт профессиональный). Без ключа шаг не падает.
+  Ключ чужого аккаунта не публикует: робот сверяет имя с `shoot.kin`. Живёт 60 дней, продлить: `python3 publish_ig.py --refresh`.
+- Instagram пост через API не удаляет. От повтора: перед публикацией id контейнера пишется в state как pending,
+  следующий запуск сперва смотрит его статус.
+- Пауза: файл `queue-ig/PAUSED` (стоит до первого «отправляй» Артема). Что вышло: `state/published-ig.json`.
+- Проверка: `python3 publish_ig.py --dry --id 001-cinque`; в Actions: Run workflow, очередь instagram, dry (с ключом покажет, чей он).

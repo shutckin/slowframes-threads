@@ -26,7 +26,7 @@ on:
       queue:
         description: 'Какая очередь'
         type: choice
-        options: [slowframes, atlas, mysli, lichnoe, moodslate]
+        options: [slowframes, atlas, mysli, lichnoe, moodslate, instagram]
         default: slowframes
       dry:
         description: 'Холостой прогон: показать, что ушло бы, ничего не отправлять'
@@ -47,6 +47,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       THREADS_RU_ACCESS_TOKEN: ${{ secrets.THREADS_RU_ACCESS_TOKEN }}
+      # Instagram @shoot.kin (с 07.12.2026). Нет секрета = шаг пишет «нет ключа» и не падает
+      IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
       # Интервал у каждой очереди свой — в publish.py (QUEUES[...]['days'])
       POST_ID: ${{ inputs.id }}
       DRY: ${{ inputs.dry }}
@@ -107,6 +109,19 @@ jobs:
             python3 publish.py $args
           else
             python3 publish.py --dry $args
+          fi
+      # Instagram @shoot.kin: кейсы реальных проектов (очередь queue-ig), раз в три дня в 17:00 по Москве.
+      # Интервал держит publish_ig.py; пауза: файл queue-ig/PAUSED
+      - name: Publish instagram
+        if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 14 * * *') || inputs.queue == 'instagram')
+        run: |
+          args=""
+          [ -n "$POST_ID" ] && args="$args --id $POST_ID"
+          [ "$FORCE" = "true" ] && args="$args --force"
+          if [ "$EVENT" = "schedule" ] || [ "$DRY" = "false" ]; then
+            python3 publish_ig.py $args
+          else
+            python3 publish_ig.py --dry $args
           fi
       - name: Save state
         if: always()
