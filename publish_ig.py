@@ -2,7 +2,10 @@
 
 Очередь queue-ig/<номер>-<id>/post.json:
   {"caption": "...", "from": "queue-moodslate/002-cinque", "images": ["01.jpg", ...]}
+  {"caption": "...", "from": "queue-moodslate/002-cinque", "media": ["01.mp4", "02.jpg", ...]}
 Картинки лежат в папке другой очереди (поле from) и уходят в Instagram по raw-ссылкам этого репозитория.
+Поле media (с 07.12.2026, полные разборы кейсов): кадры и видео по порядку. У каждого NN.mp4 рядом обложка
+NN-poster.jpg: если Instagram не примет ролик, в карусель уйдёт она.
 
 Ключ: секрет IG_ACCESS_TOKEN (Instagram API с входом через Instagram, права instagram_business_basic и
 instagram_business_content_publish). Живёт 60 дней; publish_ig.py --refresh продлевает его (печатает новый, кладёт
@@ -34,6 +37,7 @@ MAX_CAPTION = 2200      # лимит подписи Instagram
 MAX_TAGS = 30           # лимит хэштегов
 MAX_CAROUSEL = 10       # в карусели Instagram от 2 до 10 кадров
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_VIDEO_BYTES = 90 * 1024 * 1024    # GitHub не хранит файлы больше 100 МБ
 ACCOUNT = os.environ.get('IG_ACCOUNT', 'shoot.kin')   # ключ от чужого аккаунта (например, eastridecc) не публикует
 
 def arg(name, default=None):
@@ -82,14 +86,52 @@ def check(pid, post):
     src = str(post.get('from') or '')
     folder = (HERE/src).resolve()
     if not src or HERE.resolve() not in folder.parents: raise SystemExit(f'{pid}: поле from должно вести в папку репозитория')
-    images = post.get('images') or []
-    if not 2 <= len(images) <= MAX_CAROUSEL: raise SystemExit(f'{pid}: в карусели Instagram 2-10 кадров, а их {len(images)}')
-    for name in images:
-        f = folder/name
-        if '/' in name or not f.is_file(): raise SystemExit(f'{pid}: нет картинки {src}/{name}')
-        if f.suffix.lower() not in ('.jpg', '.jpeg'): raise SystemExit(f'{pid}: {name}: Instagram берёт только JPEG')
-        if f.stat().st_size > MAX_IMAGE_BYTES: raise SystemExit(f'{pid}: {name} больше 8 МБ')
-    return caption, [f'{RAW}/{src}/{n}' for n in images]
+    if post.get('images') and post.get('media'): raise SystemExit(f'{pid}: images и media вместе не ставят')
+    items = post.get('media') or post.get('images') or []
+    if not 2 <= len(items) <= MAX_CAROUSEL: raise SystemExit(f'{pid}: в карусели Instagram 2-10 кадров, а их {len(items)}')
+    for name in items:
+        if is_video(name):
+            check_file(pid, folder, src, name, ('.mp4', '.mov'), MAX_VIDEO_BYTES)
+            name = poster_of(name)
+        check_file(pid, folder, src, name, ('.jpg', '.jpeg'), MAX_IMAGE_BYTES)
+    return caption, [f'{RAW}/{src}/{n}' for n in items]
+
+def check_file(pid, folder, src, name, types, limit):
+    f = folder/name
+    if '/' in name or not f.is_file(): raise SystemExit(f'{pid}: нет файла {src}/{name}')
+    if f.suffix.lower() not in types: raise SystemExit(f'{pid}: {name}: Instagram берёт здесь только {", ".join(types)}')
+    if f.stat().st_size > limit: raise SystemExit(f'{pid}: {name} больше {limit // 2**20} МБ')
+
+def is_video(name):
+    return name.lower().endswith(('.mp4', '.mov'))
+
+def poster_of(url):
+    return url.rsplit('.', 1)[0] + '-poster.jpg'
+
+def carousel_items(ig, urls):
+    """Элементы карусели: сначала создаём все, потом ждём каждый (видео Instagram готовит дольше).
+    Видео, которое Instagram не принял, заменяется обложкой NN-poster.jpg, и пост всё равно выходит."""
+    def item(u):
+        p = {'media_type': 'VIDEO', 'video_url': u} if is_video(u) else {'image_url': u}
+        return call(f'/{ig}/media', {**p, 'is_carousel_item': 'true'}, 'POST')['id']
+    def poster(u, why):
+        print(f'видео {u.rsplit("/", 1)[-1]} Instagram не принял ({why}), вместо него обложка')
+        c = item(poster_of(u)); wait_ready(c); return c
+    made = []
+    for u in urls:
+        try: made.append((u, item(u), ''))
+        except SystemExit as e:
+            if not is_video(u): raise
+            made.append((u, None, str(e)))
+    children = []
+    for u, cid, err in made:
+        if cid is None: children.append(poster(u, err)); continue
+        try:
+            wait_ready(cid); children.append(cid)
+        except SystemExit as e:
+            if not is_video(u): raise
+            children.append(poster(u, e))
+    return children
 
 def wait_ready(cid):
     """Instagram готовит контейнер асинхронно: ждём FINISHED."""
@@ -172,10 +214,7 @@ def main():
     rec = done.get(pid, {})
     if already_posted(ig, pid, caption, done): return
     if rec.get('status') == 'pending' and finish_pending(ig, pid, rec, done): return
-    children = []
-    for u in urls:
-        c = call(f'/{ig}/media', {'image_url': u, 'is_carousel_item': 'true'}, 'POST')['id']
-        wait_ready(c); children.append(c)
+    children = carousel_items(ig, urls)
     cid = call(f'/{ig}/media', {'media_type': 'CAROUSEL', 'children': ','.join(children), 'caption': caption}, 'POST')['id']
     wait_ready(cid)
     # Отметка до публикации: если ответ на публикацию потеряется, следующий запуск не выложит пост второй раз
