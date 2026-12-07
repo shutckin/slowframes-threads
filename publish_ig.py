@@ -19,7 +19,7 @@ Instagram пост через API не удаляет, поэтому повто
 """
 import calendar, json, os, sys, time, pathlib, urllib.request, urllib.parse, urllib.error
 
-VERSION = os.environ.get('IG_API_VERSION', 'v23.0')
+VERSION = os.environ.get('IG_API_VERSION', 'v26.0')   # последняя в списке версий Meta на 07.12.2026
 BASE = f'https://graph.instagram.com/{VERSION}'
 HERE = pathlib.Path(__file__).parent
 RAW = os.environ.get('RAW_BASE', 'https://raw.githubusercontent.com/shutckin/slowframes-threads/main')
@@ -93,35 +93,53 @@ def check(pid, post):
 
 def wait_ready(cid):
     """Instagram готовит контейнер асинхронно: ждём FINISHED."""
-    for delay in (3, 5, 10, 20, 30, 30, 30):
+    for delay in (5, 10, 15, 30, 60, 60, 60, 60):
         time.sleep(delay)
         code = call(f'/{cid}', {'fields': 'status_code'}).get('status_code')
         if code == 'FINISHED': return
         if code in ('ERROR', 'EXPIRED'): raise SystemExit(f'контейнер {cid}: {code}')
-    raise SystemExit(f'контейнер {cid} не готов за 128 секунд')
+    raise SystemExit(f'контейнер {cid} не готов за 5 минут')
 
-def finish_pending(pid, rec, done):
+def finish_pending(ig, pid, rec, done):
     """Прошлый запуск оборвался после создания контейнера: решаем по его статусу, не публикуя вслепую."""
     code = call(f"/{rec['container']}", {'fields': 'status_code'}).get('status_code')
     if code == 'PUBLISHED':
         done[pid] = {**rec, 'status': 'done', 'at': rec.get('at') or stamp(), 'note': 'вышел в прошлый запуск'}
         save(done); print(f'{pid}: уже опубликован в прошлый запуск, повтор не нужен'); return True
     if code == 'FINISHED':
-        return publish(pid, rec['container'], done)
+        return publish(ig, pid, rec['container'], done)
     print(f"{pid}: старый контейнер {rec['container']} в статусе {code}, собираю заново")
     return False
 
-def publish(pid, cid, done):
-    media = call('/me/media_publish', {'creation_id': cid}, 'POST')['id']
+def already_posted(ig, pid, caption, done):
+    """Сверка с самой лентой, а не с state: если пуш state сорвался (как 23.09.2026 в Threads),
+    пост с такой же первой строкой подписи среди последних уже есть, и второй раз он не выйдет."""
+    head = caption.strip().splitlines()[0].strip()
+    for m in call(f'/{ig}/media', {'fields': 'caption,permalink,timestamp', 'limit': 25}).get('data', []):
+        if (m.get('caption') or '').strip().startswith(head):
+            done[pid] = {'status': 'done', 'media': m.get('id'), 'permalink': m.get('permalink', ''),
+                         'at': stamp(), 'note': 'найден в ленте, повтор не нужен'}
+            save(done); print(f"{pid}: уже есть в ленте ({m.get('permalink', '')}), повтор не нужен")
+            return True
+    return False
+
+def publish(ig, pid, cid, done):
+    media = call(f'/{ig}/media_publish', {'creation_id': cid}, 'POST')['id']
     link = call(f'/{media}', {'fields': 'permalink'}).get('permalink', '')
     done[pid] = {'status': 'done', 'container': cid, 'media': media, 'permalink': link, 'at': stamp()}
     save(done); print('опубликовано:', link)
     return True
 
 def refresh():
-    """Продлить ключ ещё на 60 дней (раньше чем через сутки после выдачи Instagram не продлевает)."""
+    """Продлить ключ ещё на 60 дней (раньше чем через сутки после выдачи Instagram не продлевает).
+    Только на своём Маке: в Actions новый ключ попал бы в публичный лог. Ключ не печатается, а ложится в файл."""
+    if os.environ.get('GITHUB_ACTIONS'): raise SystemExit('--refresh только на своём компьютере, не в GitHub Actions')
     j = call('/refresh_access_token', {'grant_type': 'ig_refresh_token'}, base='https://graph.instagram.com')
-    print(f"новый ключ на {int(j.get('expires_in', 0)) // 86400} дн. Положить в секрет IG_ACCESS_TOKEN:\n{j['access_token']}")
+    out = pathlib.Path.home()/'.config/slowframes-threads/ig-token'
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.touch(mode=0o600); out.chmod(0o600); out.write_text(j['access_token'])
+    print(f"новый ключ на {int(j.get('expires_in', 0)) // 86400} дн. лежит в {out}\n"
+          f"в секрет: gh secret set IG_ACCESS_TOKEN -R shutckin/slowframes-threads < {out}")
 
 def whoami():
     """Проверка ключа: чей аккаунт и какого он типа (нужен профессиональный)."""
@@ -132,7 +150,7 @@ def main():
     if '--refresh' in sys.argv: return refresh()
     if '--whoami' in sys.argv: return whoami()
     done = load()
-    if (QDIR/'PAUSED').exists() and '--id' not in sys.argv: print('очередь instagram на паузе'); return
+    if (QDIR/'PAUSED').exists() and '--id' not in sys.argv and not DRY: print('очередь instagram на паузе'); return
     pid = pick(done)
     if not pid: print('очередь instagram пуста'); return
     gap = days_since_last(done)
@@ -147,20 +165,23 @@ def main():
         if TOKEN: whoami()   # холостой прогон с ключом заодно показывает, чей он
         return
     if not TOKEN: print('instagram: нет ключа IG_ACCESS_TOKEN, пропускаю'); return
-    who = call('/me', {'fields': 'username'}).get('username')
+    me = call('/me', {'fields': 'user_id,username'})
+    who, ig = me.get('username'), me.get('user_id')
+    if not ig: raise SystemExit('instagram: /me не вернул user_id')
     if who != ACCOUNT: raise SystemExit(f'instagram: ключ от @{who}, а публикуем только в @{ACCOUNT}')
     rec = done.get(pid, {})
-    if rec.get('status') == 'pending' and finish_pending(pid, rec, done): return
+    if already_posted(ig, pid, caption, done): return
+    if rec.get('status') == 'pending' and finish_pending(ig, pid, rec, done): return
     children = []
     for u in urls:
-        c = call('/me/media', {'image_url': u, 'is_carousel_item': 'true'}, 'POST')['id']
+        c = call(f'/{ig}/media', {'image_url': u, 'is_carousel_item': 'true'}, 'POST')['id']
         wait_ready(c); children.append(c)
-    cid = call('/me/media', {'media_type': 'CAROUSEL', 'children': ','.join(children), 'caption': caption}, 'POST')['id']
+    cid = call(f'/{ig}/media', {'media_type': 'CAROUSEL', 'children': ','.join(children), 'caption': caption}, 'POST')['id']
     wait_ready(cid)
     # Отметка до публикации: если ответ на публикацию потеряется, следующий запуск не выложит пост второй раз
     done[pid] = {'status': 'pending', 'container': cid, 'at': stamp()}
     save(done)
-    publish(pid, cid, done)
+    publish(ig, pid, cid, done)
 
 if __name__ == '__main__':
     main()
