@@ -47,3 +47,12 @@
 20 часов на аккаунте не было другого поста не из личной очереди (EastRide публикует из своего репозитория, поэтому
 `publish.py` смотрит на сам аккаунт). Так в ленте не больше двух постов в день. Новые карусели slowframes собираются на
 столе `Youtube DJIYVLOM/15-Threads` (kadry.py), старый стол `_oneoffs/2026-09-08-threads-stol` больше не нужен.
+
+## Карусели Moodslate (очередь moodslate, с 06.12.2026)
+
+- Решение Артема 06.12.2026: Moodslate самый приоритетный проект, в Threads каждый день, много разных каруселей.
+- `queue-moodslate/<номер>-<id>/post.json` — `{"text": "...", "reply": "...", "topic": "Moodslate", "images": ["01.jpg", ...]}`.
+- Партии собирает `treatment-studio/docs/brand/social/threads/tools/batch.py` (движок Moodslate) в `queue-moodslate-draft/`
+  (робот её не читает). В `queue-moodslate/` партия переезжает только после «отправляй» Артема.
+- Один пост в день, свой запуск в 14:00 UTC (17:00 Москва, 21:00 Вьетнам), вне второго слота: это третий пост дня. Второй слот посты Moodslate не считает (как личные).
+- Пауза: пустой файл `queue-moodslate/PAUSED`. Что вышло: `state/published-moodslate.json`.
