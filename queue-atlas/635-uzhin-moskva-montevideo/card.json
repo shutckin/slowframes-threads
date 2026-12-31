@@ -4,12 +4,12 @@
   "to": "montevideo"
  },
  "lang": "ru",
- "page": "http://localhost:3470/compare#a=moscow&b=montevideo",
+ "page": "https://latamatlas.com/compare#a=moscow&b=montevideo",
  "verdict": "Жизнь в обычном районе в Монтевидео обойдётся примерно как в Москве",
- "shareText": "Жизнь в обычном районе в Монтевидео обойдётся примерно как в Москве. В месяц: Москва $1 218–1 580, Монтевидео $1 112–1 456.",
+ "shareText": "Жизнь в обычном районе в Монтевидео обойдётся примерно как в Москве. В месяц: Москва $1 227–1 591, Монтевидео $1 111–1 455.",
  "shareUrl": "https://latamatlas.com/cost-of-living/moscow/montevideo?from=share",
  "card": {
   "from": "og",
-  "url": "http://localhost:3470/og/cost/moscow/montevideo/ru"
+  "url": "https://latamatlas.com/og/cost/moscow/montevideo/ru"
  }
 }

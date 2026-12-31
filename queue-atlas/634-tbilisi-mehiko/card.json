@@ -4,12 +4,12 @@
   "to": "mexico-city"
  },
  "lang": "ru",
- "page": "http://localhost:3470/compare#a=tbilisi&b=mexico-city",
+ "page": "https://latamatlas.com/compare#a=tbilisi&b=mexico-city",
  "verdict": "В Мехико жизнь в обычном районе немного дороже, диапазоны пересекаются",
- "shareText": "В Мехико жизнь в обычном районе немного дороже, диапазоны пересекаются. В месяц: Тбилиси $830–1 090, Мехико $998–1 415.",
+ "shareText": "В Мехико жизнь в обычном районе немного дороже, диапазоны пересекаются. В месяц: Тбилиси $829–1 089, Мехико $1 004–1 424.",
  "shareUrl": "https://latamatlas.com/cost-of-living/tbilisi/mexico-city?from=share",
  "card": {
   "from": "og",
-  "url": "http://localhost:3470/og/cost/tbilisi/mexico-city/ru"
+  "url": "https://latamatlas.com/og/cost/tbilisi/mexico-city/ru"
  }
 }
