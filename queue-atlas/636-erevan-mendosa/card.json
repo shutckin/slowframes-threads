@@ -5,9 +5,9 @@
  },
  "lang": "ru",
  "page": "http://localhost:3470/compare#a=yerevan&b=mendoza",
- "verdict": "В Мендосе жизнь вне центра дешевле на 24%",
- "shareText": "В Мендосе жизнь вне центра дешевле на 24%. В месяц: Ереван $868–1 204, Мендоса $719–856.",
- "shareUrl": "http://localhost:3400/cost-of-living/yerevan/mendoza?from=share",
+ "verdict": "В Мендосе жизнь в обычном районе дешевле на 26%",
+ "shareText": "В Мендосе жизнь в обычном районе дешевле на 26%. В месяц: Ереван $1 054–1 375, Мендоса $809–998.",
+ "shareUrl": "https://latamatlas.com/cost-of-living/yerevan/mendoza?from=share",
  "card": {
   "from": "og",
   "url": "http://localhost:3470/og/cost/yerevan/mendoza/ru"
